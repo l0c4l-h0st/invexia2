@@ -4203,6 +4203,11 @@ void main() {
      wrist rocks once per turn, the hand and fingers are never perfectly still (slow drift,
      fingertips easing their hold), the wrist turns a beat after the arm moves, the elbow
      lags behind the hand, and each play runs at a slightly different pace.
+   - The arm is a shoulder, an upper arm and a forearm: the elbow is solved from the wrist and swivels to keep
+     the wrist near neutral, follows a little late, and the forearm's roll shows as a twist of the sleeve.
+     Hand paths bow slightly around the shoulder. The head follows the knife a little while it is inspected.
+   - Each figure has three physically solved variants (turns, flick, late catches with a correction), and
+     every catch ends with the knife rattling in the fist and the hand re-seating its grip.
    - F cycles through seven figures: faces and spin, triple spin (wrist pumps,
      then the blade is shown), medallion, yo-yo (a turn forward, a full turn
      back, forward again into the catch), figure eight, sweep (four spins
@@ -4802,7 +4807,8 @@ var KarambitVM = (() => {
     const rings = [];
     for (const z of [52, 40, 31]) rings.push({ ...outer(z, 3.3), lining: !0 });
     rings.push({ ...outer(27.4, 4.6), lining: !0 }, outer(26.2, 5.6), outer(27.4, 6.4), outer(29.5, 6.6));
-    for (let z = 32; z <= 382; z += z < 110 ? 1.5 : 3.5) { const R = outer(z, ease(z)); R.d = (th) => sleeveFolds(th, z); rings.push(R); }
+    for (let z = 32; z <= 300; z += z < 110 ? 1.5 : 3.5) { const R = outer(z, ease(z)); R.d = (th) => sleeveFolds(th, z); rings.push(R); }
+    for (const k of [0.25, 0.5, 0.72, 0.88, 0.97, 1]) { const z = 300 + 34 * k, R = outer(300, ease(300)), c = Math.sqrt(1 - k * k) * 0.55 + 0.45 * (1 - k); rings.push({ z, ax: R.ax * Math.max(0.02, c), ay: R.ay * Math.max(0.02, c) }); }   // round elbow
     const geo = bandGeo(rings, 56, side, 40, (R, th, d) => {
       if (R.lining) return [34, 35, 38];
       const seam = Math.max(gauss(angDist(th, SEAM_TH) * 45, 0.7), gauss(angDist(th, -Math.PI / 2) * 40, 0.8));
@@ -4823,7 +4829,34 @@ var KarambitVM = (() => {
     const [fx, fy] = forearmAt(44), thT = Math.PI / 2 + 0.75;
     bandPatch(c, mats.sleeve, 0x444a52, side, fx + 6.2 + sleeveFolds(thT, 44) * 0.4, fy + 5.2, thT, 44, 13, 9, 1.6, 0.6, 0.8, mats.trim, 0x2b2e33);
     g.add(c.finish());
+    // rest shapes for the forearm twist (the radius rolls around the ulna: none at the wrist, all of it at the elbow)
+    g.traverse((m) => {
+      if (!m.isMesh || m.scale.x !== 1) return;
+      const P = m.geometry.attributes.position, N = m.geometry.attributes.normal;
+      m.userData.twist = { p: P.array.slice(), n: N.array.slice(), w: Float32Array.from({ length: P.count }, (_, k) => sstep(P.getZ(k), 0.03, 0.27)) };
+      P.setUsage(35048); N.setUsage(35048);
+    });
     return g;
+  }
+  function buildUpperArm(side, mats) { // the sleeve from the elbow up towards the shoulder (+Z), mostly off screen
+    const rings = [], base = [74, 80, 88];
+    for (const k of [1, 0.97, 0.88, 0.72, 0.5, 0.25]) { const c = Math.sqrt(1 - k * k) * 0.55 + 0.45 * (1 - k); rings.push({ z: -30 * k, ax: 58 * Math.max(0.02, c), ay: 55 * Math.max(0.02, c) }); }
+    for (let z = 0; z <= 330; z += 6) rings.push({ z, ax: 58 + 6 * sstep(z, 0, 200), ay: 55 + 5 * sstep(z, 0, 200), d: (th) => 0.6 * sleeveFolds(th + 1, z + 60) });
+    return new Mesh3(bandGeo(rings, 40, side, 40, (R, th, d) => shade(base, 0.8 + 0.2 * sstep(d, 0.2, 2.4))), mats.sleeve);
+  }
+  function twistForearm(hand, tau) {
+    if (Math.abs(tau - (hand.twistShown ?? 1e9)) < 0.004) return;
+    hand.twistShown = tau;
+    hand.forearm.traverse((m) => {
+      const T = m.userData.twist; if (!T) return;
+      const P = m.geometry.attributes.position.array, N = m.geometry.attributes.normal.array, n = T.w.length;
+      for (let k = 0; k < n; k++) {
+        const a = tau * T.w[k], c = Math.cos(a), s = Math.sin(a), i = k * 3;
+        P[i] = T.p[i] * c - T.p[i + 1] * s; P[i + 1] = T.p[i] * s + T.p[i + 1] * c;
+        N[i] = T.n[i] * c - T.n[i + 1] * s; N[i + 1] = T.n[i] * s + T.n[i + 1] * c;
+      }
+      m.geometry.attributes.position.needsUpdate = !0; m.geometry.attributes.normal.needsUpdate = !0;
+    });
   }
 
   /* ---------------- glove body (bundle: bi tube, Zr merger, $r stitches, Jr pads) ---------------- */
@@ -4923,7 +4956,7 @@ var KarambitVM = (() => {
     const thumb = buildThumb(side, root);
     const digits = [...fingers.map((F, i) => makeDigit(side, SHAPES[i], i, [F.base, F.mcp, F.pip, F.dip], mats, root)),
       makeDigit(side, SHAPES[4], 4, [thumb.base, thumb.cmc, thumb.mcp, thumb.ip], mats, root)];
-    return { side, root, palm, fingers, thumb, digits, forearm: buildSleeve(side, mats), cuff: buildCuff(side, mats), angles: new Float64Array(21) };
+    return { side, root, palm, fingers, thumb, digits, forearm: buildSleeve(side, mats), upper: buildUpperArm(side, mats), cuff: buildCuff(side, mats), angles: new Float64Array(21) };
   }
   function skinHand(hand) { // the skin lives in hand space, so it only needs work when the joint angles move
     const a = hand.angles, last = hand.skinned || (hand.skinned = new Float64Array(21).fill(NaN));
@@ -4988,7 +5021,7 @@ var KarambitVM = (() => {
     Object.assign(mats, { textile: look.knit, hide: look.leather, rubber: look.rubber, rib: look.rib, fingerSkin: look.skin, nail: look.nail, gloveFinger: look.gloveFinger, sleeve: look.sleeve });
     const hands = [-1, 1].map((s) => buildHand(s, mats));
     const [left, right] = hands;
-    for (const h of hands) scene.add(h.root, h.forearm, h.cuff);
+    for (const h of hands) { scene.add(h.root, h.forearm, h.cuff, h.upper); h.upper.frustumCulled = !1; }
     const knife = qd(); knife.matrixAutoUpdate = !1; scene.add(knife);
     const hemi = new jn(16774109, 9610159, 1.36); scene.add(hemi);
     const key = new Nn(16771014, 2.2), fill = new Nn(13035519, 0.35);
@@ -5030,7 +5063,7 @@ var KarambitVM = (() => {
     key.castShadow = !0;
     { const c = key.shadow.camera; c.left = c.bottom = -0.34; c.right = c.top = 0.34; c.near = 0.05; c.far = 3; key.shadow.bias = -1e-4; key.shadow.normalBias = 0.0012; }
     knife.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = !0; });
-    for (const h of hands) for (const o of [h.root, h.forearm, h.cuff]) o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = !0; });
+    for (const h of hands) for (const o of [h.root, h.forearm, h.cuff, h.upper]) o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = !0; });
     let shadowPreset = { effects: !0, scale: 1 };
     const sunCam = new Vec3();
     function lightFromWorld(camQinv) {
@@ -5377,6 +5410,10 @@ var KarambitVM = (() => {
       right.root.position.copy(handPos); right.root.quaternion.copy(handQ); right.root.updateMatrixWorld(!0);
       return out.multiplyMatrices(right.fingers[0].mcp.matrixWorld, ringMatrix(kv[0] * DEG, kv[1] * MM, kv[2], kv[3] * DEG, new Mat4()));
     }
+    // hand paths: half straight, half swung around the shoulder, so moves between poses bow slightly like a real arm's
+    const SH = new Vec3(0.205, -0.29, 0.09), _arc = new Vec3(), arcv = new Float64Array(3);
+    const toArc = (p) => { const d = p.clone().sub(SH), r = d.length(); return [Math.atan2(d.x, -d.z), Math.asin(clamp(d.y / r, -1, 1)), r]; };
+    const fromArc = (a, out) => { const ce = Math.cos(a[1]); return out.set(SH.x + a[2] * ce * Math.sin(a[0]), SH.y + a[2] * Math.sin(a[1]), SH.z - a[2] * ce * Math.cos(a[0])); };
     const sfxList = (v) => (!v ? [] : typeof v === "string" ? [[v, 1]] : typeof v[0] === "string" ? [v] : v);
     function compile(name, spec) {
       // sort by time; keys sharing a time are merged (e.g. the end of a simulated spin and the start of a re-grip)
@@ -5401,6 +5438,7 @@ var KarambitVM = (() => {
       }
       const clip = { name, dur: spec.dur, kind: spec.kind || "inspect", lag: spec.lag || [0, 0.025, 0.045, 0.07, 0.01], events: [] };
       clip.pos = new Track(ch.hand.map((k) => ({ t: k.t, v: k.p.toArray(), hold: k.hold })));
+      clip.arc = new Track(ch.hand.map((k) => ({ t: k.t, v: toArc(k.p), hold: k.hold })));   // the same path swung from the shoulder
       clip.rot = new QTrack(ch.hand.map((k) => ({ t: k.t, q: k.q, hold: k.hold })));
       clip.fingers = new Track(ch.fingers);
       clip.knife = new Track(ch.knife);
@@ -5551,13 +5589,18 @@ var KarambitVM = (() => {
       { t: t + 0.25, fingers: SEMI, sfx: "flick" },
     ];
     // the same path backwards: the knife swings back up into the palm and the fingers close on it
-    const regrip = (t, base, end, hand) => [
+    const regrip = (t, base, end, hand, reseat = !0) => [
       { t, fingers: SEMI },
       { t: t + 0.08, fingers: OPEN_IDX, theta: (base + end) / 2 + 1, slide: 34 },
       { t: t + 0.145, theta: end - 2, thetaVel: 380, slide: 31.3, ...(hand && { hand }) },            // the handle slaps into the palm...
       { t: t + 0.16, fingers: LETGO, theta: end, thetaVel: 0, slide: 31, ecc: ECC, impact: 0.7, sfx: "slap" },   // ...stops dead,
       { t: t + 0.2, theta: end - 3 },                                                                 // bounces off the palm a little
       { t: t + 0.26, fingers: "grip", theta: end, sfx: ["creak", 0.7] },                             // and the fingers lock it in
+      ...(reseat ? [
+        { t: t + 0.31, theta: end + 1.1 }, { t: t + 0.37, theta: end - 0.4 }, { t: t + 0.43, theta: end },   // the knife rattles once in the fist
+        { t: t + 0.47, fingers: loosen(5), kick: { w: [0.35, 0, 0.2] } },                                // and the hand re-seats its grip
+        { t: t + 0.6, fingers: "grip", sfx: ["creak", 0.45] },
+      ] : []),
     ];
     const SPIN_HAND = { p: [0.1, -0.12, -0.38], f: [-0.25, 0.3, -0.92], b: [0.05, 0.95, 0.3] };
     const FACE_B = { p: [0.075, -0.105, -0.335], f: [-0.22, 0.92, -0.32], b: [0.18, 0.28, 1] };
@@ -5591,50 +5634,132 @@ var KarambitVM = (() => {
       extra: (t, end) => ({ slide: 40, ecc: eccAt(t, 0.45, end) }) });
     const HE = hangOf(EQ_HAND, "spin");
 
-    /* ---------- tricks ---------- */
-    // triple: three spins kept alive by small wrist pumps, faster each turn, braked into the catch, then the blade is shown
-    // trick hand: index pointing forward-left so the knife's circle faces the camera, clear of the fist
+    /* ---------- figures with variants ----------
+       Each figure has a few physically solved variants (number of turns, flick strength, how late the hand
+       brakes, hand position and roll); one is picked at random each time, never the same twice in a row.
+       The first variant is built at start-up, the others in small slices once the game is running. */
     const SPIN2_HAND = { p: [0.07, -0.105, -0.365], f: [-0.5, 0.33, -0.8], b: [0.06, 0.95, 0.3] }, H2 = hangOf(SPIN2_HAND, "spin");
-    const s3 = spinDriven({ t: 0.75, hang: H2.hang, mg: H2.mg, theta: H2.hang, omega: -880, damp: 0.45, drive: 15, driveUntil: -4.4 * Math.PI, bottom: -6 * Math.PI, brakeFrom: -5.2 * Math.PI, overshoot: 22,
-      extra: (t, end) => ({ slide: 40, ecc: eccAt(t, 0.75, end) }) });
-    const s3pumps = passTimes(s3.keys, H2.hang).slice(0, 2);
-    // yo-yo: one turn forward, stall short of the top, a full turn back, stall just past the bottom, then forward into the catch
-    const y1 = spinYoyo({ t: 0.75, hang: H2.hang, mg: H2.mg, theta: H2.hang, omega: -960, damp: 0.45, brake1: -2.15 * Math.PI, stall1: -2.8 * Math.PI,
-      pump: 11, pumpUntil: -0.3 * Math.PI, brake2: -0.15 * Math.PI, stall2: 0.3 * Math.PI, pump3: 40, drive3Until: -0.95 * Math.PI,
-      bottom: -2 * Math.PI, brake3: -1.25 * Math.PI, overshoot: 22, extra: (t, end) => ({ slide: 40, ecc: eccAt(t, 0.75, end) }) });
-    // sweep: the hand travels across the view while the knife keeps spinning, and catches it on the far side
-    const SWEEP_A = { ...SPIN2_HAND, p: [0.112, -0.125, -0.38] }, SWEEP_B = { ...SPIN2_HAND, p: [0.0, -0.08, -0.395] };
-    const w1 = spinDriven({ t: 0.74, hang: H2.hang, mg: H2.mg, theta: H2.hang, omega: -920, damp: 0.45, drive: 13, driveUntil: -5.6 * Math.PI, bottom: -8 * Math.PI, brakeFrom: -7.2 * Math.PI, overshoot: 24,
-      extra: (t, end) => ({ slide: 40, ecc: eccAt(t, 0.74, end) }) });
-    const w1pumps = passTimes(w1.keys, H2.hang).slice(0, 3);
-    const sweepAt = (u) => ({ ...SPIN2_HAND, p: SWEEP_A.p.map((a, i) => lerp(a, SWEEP_B.p[i], u) + (i === 1 ? 0.03 * Math.sin(Math.PI * u) : 0)) });
-
-    const SPECS = {
-      idle: { dur: 1, kind: "idle", keys: [{ t: 0, hand: "idle", fingers: "grip", theta: G, left: 0 }, { t: 1, hand: "idle", fingers: "grip", theta: G, left: 0 }] },
-      // main inspection: back of the hand, roll over to the palm side (re-gripping on the way), then a ring spin
-      inspect: { dur: s1.end + 0.84, kind: "inspect", keys: [
+    const vhand = (h, v) => twist(h, v.roll || 0, v.dp || [0, 0, 0]);
+    // a late brake swings the knife further: the hand chases it a little before the catch
+    const chase = (v, t, hand) => (v.overshoot >= 28 ? [{ t: t - 0.11, hand: twist(hand, 5, [0.007, -0.011, 0.003]) }] : []);
+    function mainSpec(v) {
+      const s = spinToCatch({ t: 3.8, hang: HS.hang, mg: HS.mg, theta: HS.hang, omega: v.omega, damp: 0.45, bottom: -TAU, brakeFrom: -1.2 * Math.PI, overshoot: v.overshoot,
+        extra: (t, end) => ({ slide: 40, ecc: eccAt(t, 3.8, end) }) });
+      const F = (h) => vhand(h, v);
+      return { dur: s.end + 0.84, kind: "inspect", keys: [
         { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
         { t: 0.14, hand: { p: [0.134, -0.181, -0.358], e: [0.47, 0.35, -0.09] } },     // anticipation: small dip before the lift
         { t: 0.25, left: 1 },
-        { t: 0.55, hand: FACE_B, sfx: ["creak", 0.35] },
-        { t: 1.45, hand: FACE_B2 },
+        { t: 0.55, hand: F(FACE_B), sfx: ["creak", 0.35] },
+        { t: 1.45, hand: F(FACE_B2) },
         { t: 1.62, fingers: loosen(7), sfx: ["creak", 0.5] },                          // grip relaxes to turn the wrist
-        { t: 1.95, hand: EDGE },
+        { t: 1.95, hand: F(EDGE) },
         { t: 2.2, fingers: "grip", sfx: ["creak", 0.6] },
-        { t: 2.35, hand: FACE_A },
+        { t: 2.35, hand: F(FACE_A) },
         { t: 2.55, fingers: thumbLift(7) },                                            // thumb shifts on the handle
         { t: 2.85, fingers: "grip" },
-        { t: 2.72, hand: FACE_A2 },
+        { t: 2.72, hand: F(FACE_A2) },
         { t: 3.42, hand: twist(SPIN_HAND, -12, [0.004, -0.006, 0.004]) },            // wrist cocks before the flick
         ...release(3.55, SPIN_HAND, HS.hang),
         { t: 3.8, kick: flick(SPIN_HAND, 2.6) },
         { t: 3.94, fingers: "spin" },
-        ...s1.keys,
-        { t: s1.end - 0.2, fingers: "spin" },                                          // fist stays closed until the catch
-        ...regrip(s1.end, HS.hang - 360, G - 360),
-        { t: s1.end + 0.33, left: 1 },
-        { t: s1.end + 0.84, hand: "idle", fingers: "grip", theta: G - 360, left: 0 },
-      ] },
+        ...s.keys,
+        { t: s.end - 0.2, fingers: "spin" },                                          // fist stays closed until the catch
+        ...chase(v, s.end, SPIN_HAND),
+        ...regrip(s.end, HS.hang - 360, G - 360, v.overshoot >= 28 ? SPIN_HAND : null),
+        { t: s.end + 0.33, left: 1 },
+        { t: s.end + 0.84, hand: "idle", fingers: "grip", theta: G - 360, left: 0 },
+      ] };
+    }
+    // spins kept alive by small wrist pumps, faster each turn, braked into the catch, then the blade is shown
+    function tripleSpec(v) {
+      const hand = vhand(SPIN2_HAND, v), H = hangOf(hand, "spin"), n = v.spins, T = 0.75, turns = 360 * n;
+      const s = spinDriven({ t: T, hang: H.hang, mg: H.mg, theta: H.hang, omega: v.omega, damp: 0.45, drive: v.drive, driveUntil: -(2 * n - 1.6) * Math.PI, bottom: -2 * n * Math.PI,
+        brakeFrom: -(2 * n - 0.8) * Math.PI, overshoot: v.overshoot, extra: (t, end) => ({ slide: 40, ecc: eccAt(t, T, end) }) });
+      const pumps = passTimes(s.keys, H.hang).slice(0, n - 1);
+      return { dur: s.end + 1.5, kind: "inspect", keys: [
+        { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
+        { t: 0.16, hand: { p: [0.134, -0.182, -0.358], e: [0.47, 0.35, -0.09] } },
+        { t: 0.3, left: 1 },
+        { t: 0.46, hand: twist(hand, -10, [0.004, -0.008, 0.004]) },
+        ...release(0.5, hand, H.hang),
+        { t: T, kick: flick(hand, 2.4) },
+        { t: T + 0.14, fingers: "spin" },
+        ...s.keys,
+        ...pumps.map((tp, i) => ({ t: tp - 0.06, kick: flick(hand, 1.5 + 0.3 * i), sfx: ["flick", 0.45] })),
+        { t: (T + s.end) / 2, hand: twist(hand, 0, [0.008, 0.007, -0.009]) },          // the hand climbs a little as the spin speeds up
+        { t: s.end - 0.2, fingers: "spin", hand },
+        ...chase(v, s.end, hand),
+        ...regrip(s.end, H.hang - turns, G - turns, hand),
+        { t: s.end + 0.5, hand: twist(FACE_B, 8 + (v.roll || 0), [0.006, 0.006, 0]), sfx: ["creak", 0.4] },     // flourish: show the blade
+        { t: s.end + 0.95, hand: FACE_B2 },
+        { t: s.end + 1.05, left: 0.8 },
+        { t: s.end + 1.5, hand: "idle", fingers: "grip", theta: G - turns, left: 0 },
+      ] };
+    }
+    // yo-yo: a turn forward, stall short of the top, a full turn back, stall just past the bottom, then forward into the catch
+    function yoyoSpec(v) {
+      const hand = vhand(SPIN2_HAND, v), H = hangOf(hand, "spin"), T = 0.75;
+      const y = spinYoyo({ t: T, hang: H.hang, mg: H.mg, theta: H.hang, omega: v.omega, damp: 0.45, brake1: -2.15 * Math.PI, stall1: v.stall1 * Math.PI,
+        pump: 11, pumpUntil: -0.3 * Math.PI, brake2: -0.15 * Math.PI, stall2: v.stall2 * Math.PI, pump3: 40, drive3Until: -0.95 * Math.PI,
+        bottom: -2 * Math.PI, brake3: -1.25 * Math.PI, overshoot: v.overshoot || 22, extra: (t, end) => ({ slide: 40, ecc: eccAt(t, T, end) }) });
+      const at = (dp) => twist(hand, 0, dp);
+      return { dur: y.end + 0.9, kind: "inspect", keys: [
+        { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
+        { t: 0.16, hand: { p: [0.132, -0.18, -0.36], e: [0.45, 0.34, -0.1] } },
+        { t: 0.3, left: 1 },
+        { t: 0.46, hand: twist(hand, -12, [0.004, -0.006, 0.004]) },
+        ...release(0.5, hand, H.hang),
+        { t: T, kick: flick(hand, 2.6) },
+        { t: T + 0.14, fingers: "spin" },
+        ...y.keys,
+        // at each stall the hand sinks as the knife climbs, then snaps the other way
+        ...y.stalls.slice(0, 2).flatMap((ts, i) => [
+          { t: ts - 0.16, hand: at([0, -0.013 + 0.004 * i, -0.003]) },
+          { t: ts, sfx: ["scrape", 0.45] },
+          { t: ts + 0.02, kick: flick(hand, i ? 2.4 : -2.2), sfx: ["flick", 0.6] },
+          { t: ts + 0.13, hand: at([-0.002, 0.005, 0.001]) },
+        ]),
+        { t: y.end - 0.2, fingers: "spin", hand },
+        ...regrip(y.end, H.hang - 360, G - 360),
+        { t: y.end + 0.36, left: 0.9 },
+        { t: y.end + 0.9, hand: "idle", fingers: "grip", theta: G - 360, left: 0 },
+      ] };
+    }
+    // sweep: spins while the hand travels across the view, caught on the far side
+    function sweepSpec(v) {
+      const A = vhand({ ...SPIN2_HAND, p: [0.112, -0.125, -0.38] }, v), B = { ...A, p: v.end }, H = hangOf(A, "spin"), n = v.spins, T = 0.74, turns = 360 * n;
+      const s = spinDriven({ t: T, hang: H.hang, mg: H.mg, theta: H.hang, omega: v.omega, damp: 0.45, drive: v.drive, driveUntil: -(2 * n - 2.4) * Math.PI, bottom: -2 * n * Math.PI,
+        brakeFrom: -(2 * n - 0.8) * Math.PI, overshoot: v.overshoot || 24, extra: (t, end) => ({ slide: 40, ecc: eccAt(t, T, end) }) });
+      const pumps = passTimes(s.keys, H.hang).slice(0, n - 1);
+      const at = (u) => ({ ...A, p: A.p.map((a, i) => lerp(a, B.p[i], u) + (i === 1 ? 0.03 * Math.sin(Math.PI * u) : 0)) });
+      return { dur: s.end + 0.95, kind: "inspect", keys: [
+        { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
+        { t: 0.16, hand: { p: [0.136, -0.184, -0.358], e: [0.47, 0.36, -0.08] } },
+        { t: 0.3, left: 1 },
+        { t: 0.46, hand: twist(A, -10, [0.003, -0.006, 0.004]) },
+        ...release(0.5, A, H.hang),
+        { t: T, kick: flick(A, 2.4) },
+        { t: T + 0.14, fingers: "spin" },
+        ...s.keys,
+        ...pumps.map((tp, i) => ({ t: tp - 0.06, kick: flick(A, 1.4 + 0.2 * i), sfx: ["flick", 0.4] })),
+        ...[0.25, 0.5, 0.75, 1].map((u) => ({ t: lerp(T + 0.12, s.end - 0.25, u), hand: at(u) })),
+        { t: s.end - 0.2, fingers: "spin" },
+        ...chase(v, s.end, B),
+        ...regrip(s.end, H.hang - turns, G - turns, B),
+        { t: s.end + 0.38, left: 0.85 },
+        { t: s.end + 0.95, hand: "idle", fingers: "grip", theta: G - turns, left: 0 },
+      ] };
+    }
+    const FIGURE_VARIANTS = {
+      inspect: [mainSpec, [{ omega: -980, overshoot: 26 }, { omega: -1040, overshoot: 34, roll: 6, dp: [0.005, 0.005, 0] }, { omega: -940, overshoot: 20, roll: -5, dp: [-0.004, 0.006, 0.002] }]],
+      inspectTriple: [tripleSpec, [{ spins: 3, omega: -880, drive: 15, overshoot: 22 }, { spins: 2, omega: -950, drive: 12, overshoot: 32, roll: 5, dp: [0.006, 0.006, 0] }, { spins: 4, omega: -900, drive: 17, overshoot: 20, roll: -4, dp: [-0.006, 0.01, 0.004] }]],
+      inspectYoyo: [yoyoSpec, [{ omega: -960, stall1: -2.8, stall2: 0.3 }, { omega: -1000, stall1: -2.72, stall2: 0.36, roll: 4, dp: [0.005, 0.004, 0] }, { omega: -935, stall1: -2.86, stall2: 0.25, roll: -4, dp: [-0.004, 0.008, 0.003] }]],
+      inspectSweep: [sweepSpec, [{ spins: 4, omega: -920, drive: 13, end: [0.0, -0.08, -0.395] }, { spins: 3, omega: -960, drive: 12, overshoot: 30, end: [0.02, -0.07, -0.39] }, { spins: 5, omega: -900, drive: 15, end: [-0.015, -0.09, -0.4] }]],
+    };
+
+    const SPECS = {
+      idle: { dur: 1, kind: "idle", keys: [{ t: 0, hand: "idle", fingers: "grip", theta: G, left: 0 }, { t: 1, hand: "idle", fingers: "grip", theta: G, left: 0 }] },
       // A slow profile held by the ring. The grip opens before the arc starts.
       inspectMedallion: { dur: 4.55, kind: "inspect", keys: [
         { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
@@ -5690,64 +5815,6 @@ var KarambitVM = (() => {
         { t: r2.end + 0.35, left: 1 },
         { t: r2.end + 0.86, hand: "idle", fingers: "grip", theta: G - 1440, left: 0 },
       ] },
-      // triple spin with wrist pumps, caught, then a roll of the wrist to show the blade
-      inspectTriple: { dur: s3.end + 1.5, kind: "inspect", keys: [
-        { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
-        { t: 0.16, hand: { p: [0.134, -0.182, -0.358], e: [0.47, 0.35, -0.09] } },
-        { t: 0.3, left: 1 },
-        { t: 0.46, hand: twist(SPIN2_HAND, -10, [0.004, -0.008, 0.004]) },
-        ...release(0.5, SPIN2_HAND, H2.hang),
-        { t: 0.75, kick: flick(SPIN2_HAND, 2.4) },
-        { t: 0.89, fingers: "spin" },
-        ...s3.keys,
-        ...s3pumps.flatMap((tp, i) => [{ t: tp - 0.06, kick: flick(SPIN2_HAND, 1.5 + 0.3 * i), sfx: ["flick", 0.45] }]),
-        { t: (0.75 + s3.end) / 2, hand: { ...SPIN2_HAND, p: [0.078, -0.098, -0.374] } },          // the hand climbs a little as the spin speeds up
-        { t: s3.end - 0.2, fingers: "spin", hand: SPIN2_HAND },
-        ...regrip(s3.end, H2.hang - 1080, G - 1080, SPIN2_HAND),
-        { t: s3.end + 0.5, hand: twist(FACE_B, 8, [0.006, 0.006, 0]), sfx: ["creak", 0.4] },     // flourish: show the blade
-        { t: s3.end + 0.95, hand: FACE_B2 },
-        { t: s3.end + 1.05, left: 0.8 },
-        { t: s3.end + 1.5, hand: "idle", fingers: "grip", theta: G - 1080, left: 0 },
-      ] },
-      // yo-yo: the spin stalls near the top, runs a full turn backwards, stalls again and goes forward into the catch
-      inspectYoyo: { dur: y1.end + 0.9, kind: "inspect", keys: [
-        { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
-        { t: 0.16, hand: { p: [0.132, -0.18, -0.36], e: [0.45, 0.34, -0.1] } },
-        { t: 0.3, left: 1 },
-        { t: 0.46, hand: twist(SPIN2_HAND, -12, [0.004, -0.006, 0.004]) },
-        ...release(0.5, SPIN2_HAND, H2.hang),
-        { t: 0.75, kick: flick(SPIN2_HAND, 2.6) },
-        { t: 0.89, fingers: "spin" },
-        ...y1.keys,
-        // at each stall the hand sinks as the knife climbs, then snaps the other way
-        ...y1.stalls.slice(0, 2).flatMap((ts, i) => [
-          { t: ts - 0.16, hand: { ...SPIN2_HAND, p: [0.07, -0.118 + 0.004 * i, -0.368] } },
-          { t: ts, sfx: ["scrape", 0.45] },
-          { t: ts + 0.02, kick: flick(SPIN2_HAND, i ? 2.4 : -2.2), sfx: ["flick", 0.6] },
-          { t: ts + 0.13, hand: { ...SPIN2_HAND, p: [0.068, -0.1, -0.364] } },
-        ]),
-        { t: y1.end - 0.2, fingers: "spin", hand: SPIN2_HAND },
-        ...regrip(y1.end, H2.hang - 360, G - 360),
-        { t: y1.end + 0.36, left: 0.9 },
-        { t: y1.end + 0.9, hand: "idle", fingers: "grip", theta: G - 360, left: 0 },
-      ] },
-      // sweep: four spins while the hand travels across the view, caught on the far side
-      inspectSweep: { dur: w1.end + 0.95, kind: "inspect", keys: [
-        { t: 0, hand: "idle", fingers: "grip", theta: G, slide: 31, ecc: ECC, left: 0 },
-        { t: 0.16, hand: { p: [0.136, -0.184, -0.358], e: [0.47, 0.36, -0.08] } },
-        { t: 0.3, left: 1 },
-        { t: 0.46, hand: twist(SWEEP_A, -10, [0.003, -0.006, 0.004]) },
-        ...release(0.5, SWEEP_A, H2.hang),
-        { t: 0.74, kick: flick(SWEEP_A, 2.4) },
-        { t: 0.88, fingers: "spin" },
-        ...w1.keys,
-        ...w1pumps.map((tp, i) => ({ t: tp - 0.06, kick: flick(SPIN2_HAND, 1.4 + 0.2 * i), sfx: ["flick", 0.4] })),
-        ...[0.25, 0.5, 0.75, 1].map((u) => ({ t: lerp(0.86, w1.end - 0.25, u), hand: sweepAt(u) })),
-        { t: w1.end - 0.2, fingers: "spin" },
-        ...regrip(w1.end, H2.hang - 1440, G - 1440, SWEEP_B),
-        { t: w1.end + 0.38, left: 0.85 },
-        { t: w1.end + 0.95, hand: "idle", fingers: "grip", theta: G - 1440, left: 0 },
-      ] },
       // draw: the knife arrives spinning on the index and is caught into the grip
       equip: { dur: 0.98, kind: "equip", keys: [
         { t: 0, hand: { p: [0.17, -0.34, -0.36], f: [-0.3, 0.55, -0.78], b: [0.25, 0.8, 0.5] }, fingers: "spin", theta: HE.hang + 30, slide: 40, ecc: [1, 0], left: 0 },
@@ -5756,7 +5823,7 @@ var KarambitVM = (() => {
         { t: 0.4, hand: EQ_HAND, theta: HE.hang - 352 },
         { t: 0.48, theta: HE.hang - 376, hold: ["knife"], fingers: "spin" },
         { t: 0.56, theta: HE.hang - 360, ecc: ECC },
-        ...regrip(0.56, HE.hang - 360, G - 360),
+        ...regrip(0.56, HE.hang - 360, G - 360, null, !1),
         { t: 0.98, hand: "idle", fingers: "grip", theta: G - 360, left: 0 },
       ] },
       // idle fidgets while standing still
@@ -5775,27 +5842,36 @@ var KarambitVM = (() => {
         { t: 0.58, fingers: "spin" },
         ...f2.keys,
         { t: f2.end - 0.2, fingers: "spin" },
-        ...regrip(f2.end, HF.hang - 360, G - 360, FID_HAND),
+        ...regrip(f2.end, HF.hang - 360, G - 360, FID_HAND, !1),
         { t: f2.end + 0.45, hand: "idle", fingers: "grip", theta: G - 360 },
       ] },
     };
     for (const [n, s] of Object.entries(SPECS)) compile(n, s);
+    const FIG = {}, LAZY = [];
+    for (const [fig, [make, vs]] of Object.entries(FIGURE_VARIANTS)) {
+      compile(fig, make(vs[0])); FIG[fig] = [fig];
+      vs.slice(1).forEach((v, i) => LAZY.push({ fig, name: fig + "#" + (i + 2), make: () => make(v) }));
+    }
+    function compileVariant() { const j = LAZY.shift(); if (!j) return !1; compile(j.name, j.make()); FIG[j.fig].push(j.name); return !0; }
+    (function lazy() { setTimeout(() => { if (compileVariant()) lazy(); }, 250); })();
 
     /* ---------- runtime state ---------- */
     const st = { clip: CLIPS.equip, time: 0, queue: 0, still: 0, fidgetIn: 3, nextInspect: 0, frozen: !1 };
     const dbgCam = new Ue(30, 1, 0.005, 5); let view = null, held = !1;
+    const HEAD = { y: 0, p: 0, r: 0, vy: 0, vp: 0, vr: 0, ty: 0, tp: 0, tr: 0, q: new Quat() };
     const SIM_P = { vx: 0, vy: 0, vz: 0, grounded: !0, slide: !1, diving: !1, recovery: 0, state: "walk", low: !1, yaw: 0, pitch: 0 }, SIM_FX = { landing: 0, footfall: 0, phase: 0 };
     // smooth, never-repeating drift for the "human layer" (two incommensurate sines per channel)
     const HN = Array.from({ length: 12 }, () => Math.random() * TAU);
     const HF_A = [0.53, 0.71, 0.47, 0.61, 0.43, 0.67], HF_B = [1.37, 1.13, 1.61, 1.29, 1.51, 1.19];
     const hnoise = (i) => 0.62 * Math.sin(clock * HF_A[i] + HN[i]) + 0.38 * Math.sin(clock * HF_B[i] + HN[i + 6]);
 
-    const inspectionOrder = [CLIPS.inspect, CLIPS.inspectTriple, CLIPS.inspectMedallion, CLIPS.inspectYoyo, CLIPS.inspectRibbon, CLIPS.inspectSweep, CLIPS.inspectRare];
+    const FIG_ORDER = ["inspect", "inspectTriple", "inspectMedallion", "inspectYoyo", "inspectRibbon", "inspectSweep", "inspectRare"], lastVariant = {};
     function pickInspect() {
       st.rate = 0.95 + 0.1 * Math.random();
-      const clip = inspectionOrder[st.nextInspect];
-      st.nextInspect = (st.nextInspect + 1) % inspectionOrder.length;
-      return clip;
+      const fig = FIG_ORDER[st.nextInspect], all = FIG[fig] || [fig], opts = all.length > 1 ? all.filter((n) => n !== lastVariant[fig]) : all;
+      st.nextInspect = (st.nextInspect + 1) % FIG_ORDER.length;
+      const name = opts[Math.floor(Math.random() * opts.length)]; lastVariant[fig] = name;
+      return CLIPS[name];
     }
     function advance(dt, still) {
       if (st.frozen) return;
@@ -5813,7 +5889,7 @@ var KarambitVM = (() => {
         const clip = st.clip, old = st.time, rate = st.rate || 1, slice = Math.min(dt * rate, clip.dur - old);
         st.time = Math.min(clip.dur, old + slice);
         for (const e of clip.events) if (e.t > old && e.t <= st.time) {
-          if (e.sfx) playSfx(e.sfx, e.k); else kick(right, e.v, e.w);
+          if (e.sfx) { playSfx(e.sfx, e.k); if (e.sfx === "slap") HEAD.vp -= 0.09; } else kick(right, e.v, e.w);
         }
         dt -= slice / rate;
         if (st.time < clip.dur) return;
@@ -5824,6 +5900,7 @@ var KarambitVM = (() => {
       // the wrist turns a beat after the arm moves (overlapping action), except at the very start and end
       const rl = clip.kind === "idle" ? 0 : 0.05 * sstep(t, 0, 0.25) * (1 - sstep(t, clip.dur - 0.3, clip.dur));
       clip.pos.sample(t, pv); handPos.fromArray(pv); clip.rot.sample(Math.max(0, t - rl), handQ);
+      if (clip.arc) { clip.arc.sample(t, arcv); handPos.lerp(fromArc(arcv, _arc), 0.5); }
       const lag = clip.lag;
       for (let f = 0; f < 5; f++) { clip.fingers.sample(t - lag[f], fb); const n = f < 4 ? 4 : 5; for (let j = 0; j < n; j++) fa[f * 4 + j] = fb[f * 4 + j]; }
       clip.knife.sample(t, kv);
@@ -5841,12 +5918,32 @@ var KarambitVM = (() => {
 
     /* ---------- arms ---------- */
     const kv2 = new Float64Array(4), tug = new Vec3(), drvAxis = new Vec3(), drvLead = new Vec3(), kmat = new Mat4(), fdir = new Vec3(), hz = new Vec3(), swing = new Quat(), fq = new Quat(), ONE = new Vec3(1, 1, 1);
-    function placeArm(hand, pos, q, anchor, dt = 0) {
+    /* The arm is a shoulder (off screen), an upper arm and a forearm. The elbow is solved from the wrist
+       (two-bone IK) and swivels around the shoulder-wrist line to keep the wrist near neutral; it is heavier
+       than the hand, so it follows a little late. The forearm's roll is spread along it (none at the wrist,
+       all of it at the elbow) and shows as a twist of the sleeve. */
+    const ARM = { upper: 0.3, fore: 0.28 }, _ia = new Vec3(), _ib = new Vec3(), _ic = new Vec3(), _id = new Vec3(), _iq = new Quat(), _im = new Mat4();
+    function elbowAt(hand, W, S, swivel, out) {
+      const d = _ia.subVectors(W, S), dist = Math.min(d.length(), ARM.upper + ARM.fore - 1e-4); d.normalize();
+      const a = (ARM.upper * ARM.upper - ARM.fore * ARM.fore + dist * dist) / (2 * dist), h = Math.sqrt(Math.max(0, ARM.upper * ARM.upper - a * a));
+      const v = _ib.set(hand.side * 0.5, -1, 0.25); v.addScaledVector(d, -v.dot(d)).normalize();       // elbow down and out
+      const w = _ic.crossVectors(d, v);
+      return out.copy(S).addScaledVector(d, a).addScaledVector(v, h * Math.cos(swivel)).addScaledVector(w, h * Math.sin(swivel));
+    }
+    function wristCost(q, W, E) { // how far the wrist is from neutral for an elbow position (hand-local forearm direction)
+      _id.subVectors(E, W).normalize().applyQuaternion(_iq.copy(q).invert());
+      const fw = Math.max(0.3, _id.z), fl = Math.atan2(_id.y, fw), dv = Math.atan2(_id.x, fw);
+      return fl * fl + dv * dv;
+    }
+    function placeArm(hand, pos, q, S, dt = 0) {
       hand.root.position.copy(pos); hand.root.quaternion.copy(q);
-      // forearm direction: towards the shoulder anchor, bent at the wrist only within anatomical limits;
-      // the elbow is heavier than the hand, so the forearm swings into place a little late
-      fdir.subVectors(anchor, pos).normalize();
-      if (!hand.adir || !(dt > 0)) hand.adir = fdir.clone(); else fdir.copy(hand.adir.lerp(fdir, 1 - Math.exp(-dt * 11)).normalize());
+      // elbow: the swivel that keeps the wrist closest to neutral, reached smoothly
+      let best = hand.swivel ?? 0, bc = Infinity;
+      for (let k = -4; k <= 4; k++) { const sw = k * 15 * DEG, c = wristCost(q, pos, elbowAt(hand, pos, S, sw, _v3)) + 0.35 * sw * sw; if (c < bc) { bc = c; best = sw; } }
+      hand.swivel = hand.swivel == null || !(dt > 0) ? best : hand.swivel + (best - hand.swivel) * (1 - Math.exp(-dt * 5));
+      const E = elbowAt(hand, pos, S, hand.swivel, _v3);
+      if (!hand.elbow || !(dt > 0)) hand.elbow = E.clone(); else hand.elbow.lerp(E, 1 - Math.exp(-dt * 12));   // the heavier elbow lags
+      fdir.subVectors(hand.elbow, pos).normalize();
       const inv = tmpQ.copy(q).invert(); fdir.applyQuaternion(inv);
       // The shoulder can pass behind the hand during a roll. Keep its projection
       // continuous as it crosses the wrist plane, including directly behind it.
@@ -5856,15 +5953,27 @@ var KarambitVM = (() => {
       fdir.set(Math.tan(dev) * hand.side, Math.tan(flex), 1).normalize().applyQuaternion(q);
       hz.set(0, 0, 1).applyQuaternion(q);
       swing.setFromUnitVectors(hz, fdir);
-      fq.copy(swing).multiply(q);                      // no twist between hand and forearm
+      fq.copy(swing).multiply(q);                      // no twist at the wrist: the forearm starts with the hand's roll
       hand.forearm.position.copy(pos); hand.forearm.quaternion.copy(fq);
       hand.cuff.position.copy(pos); hand.cuff.quaternion.copy(fq).slerp(q, 0.62);
       hand.wristFlex = flex / DEG; hand.wristDev = dev / DEG;
+      // roll spread along the forearm: angle from the wrist's x axis to the elbow hinge axis, around the forearm
+      const Ev = _ia.copy(pos).addScaledVector(fdir, ARM.fore);                          // where the forearm actually ends
+      const n = _ib.subVectors(S, Ev).cross(_ic.subVectors(pos, Ev)).normalize(), xf = _ic.set(1, 0, 0).applyQuaternion(fq);
+      let tau = Math.atan2(_id.crossVectors(xf, n).dot(fdir), xf.dot(n)) - (hand.tau0 ?? 0);
+      tau = Math.atan2(Math.sin(tau), Math.cos(tau));
+      if (hand.tau0 == null) { hand.tau0 = tau; tau = 0; }
+      twistForearm(hand, clamp(tau, -1.6, 1.6));
+      // upper arm from the elbow towards the shoulder, the elbow hinge across it
+      const z = _id.subVectors(S, Ev).normalize(), x = n.addScaledVector(z, -n.dot(z)).normalize();
+      hand.upper.position.copy(Ev); hand.upper.quaternion.setFromRotationMatrix(_im.makeBasis(x, _ic.crossVectors(z, x), z));
       // forearm roll: thumb-side axis vs. screen-up, around the forearm (diagnostics)
       const th = _v1.set(-hand.side, 0, 0).applyQuaternion(q), up = _v2.set(0, 1, 0);
       up.addScaledVector(fdir, -up.dot(fdir)).normalize(); th.addScaledVector(fdir, -th.dot(fdir)).normalize();
       hand.roll = Math.atan2(_v3.crossVectors(up, th).dot(fdir), up.dot(th)) / DEG;
     }
+    // the idle pose is the forearm's untwisted roll
+    placeArm(right, new Vec3(...IDLE.p), IDLE.q, new Vec3(0.205, -0.29, 0.09)); placeArm(left, new Vec3(...IDLE_L.p), IDLE_L.q, new Vec3(-0.205, -0.29, 0.09));
     function inFlightAt(clip, t) { const m = knifeAt(clip, t); return inFlight ? freeMat.clone() : m; }
     function knifeWorld(out) {
       right.root.updateMatrixWorld(true);
@@ -6007,7 +6116,7 @@ var KarambitVM = (() => {
       }
       applyAngles(right, fa);
       follow(right, dt);
-      placeArm(right, right.sp, right.sq, anchor.set((0.34 + 0.05 * Wt.dive) * nt, -0.32, -0.055 - 0.055 * Wt.dive), dt);
+      placeArm(right, right.sp, right.sq, anchor.set((0.205 + 0.03 * Wt.dive) * nt, -0.29, 0.09 - 0.05 * Wt.dive), dt);
 
       // left hand: movement only; drops out of view during inspections and rises with the draw
       const away = Math.max(lv[0], st.clip && st.clip.kind === "equip" ? 1 - sstep(t, 0.25, 0.75) : 0);
@@ -6024,7 +6133,7 @@ var KarambitVM = (() => {
       }
       applyAngles(left, lf);
       follow(left, dt);
-      placeArm(left, left.sp, left.sq, anchor.set(-(0.34 + 0.05 * Wt.dive) * nt, -0.32, -0.055 - 0.055 * Wt.dive), dt);
+      placeArm(left, left.sp, left.sq, anchor.set(-(0.205 + 0.03 * Wt.dive) * nt, -0.29, 0.09 - 0.05 * Wt.dive), dt);
 
       if (inFlight) { // the free knife follows the hand's movement layer so the catch stays exact
         right.root.updateMatrixWorld(!0);
@@ -6032,6 +6141,16 @@ var KarambitVM = (() => {
       } else knife.matrix.copy(knifeWorld(kmat));
       knife.matrixWorldNeedsUpdate = !0;
       whoosh(dt);
+      // the head follows the knife a little while it is being looked at (and nods when the handle slaps home)
+      const hw = st.clip && st.clip.kind === "inspect" ? active : 0;
+      const kc = _v1.copy(COM_LOCAL).applyMatrix4(knife.matrix), dz = Math.max(0.08, -kc.z);
+      HEAD.ty = clamp(Math.atan2(-kc.x, dz), -0.6, 0.6) * 0.11 * hw; HEAD.tp = clamp(Math.atan2(kc.y, dz), -0.6, 0.6) * 0.11 * hw; HEAD.tr = -HEAD.ty * 0.6;
+      const w0 = 9, k0 = 1 - Math.exp(-2 * w0 * Math.min(dt, 0.05));
+      for (const [a, v, tg] of [["y", "vy", "ty"], ["p", "vp", "tp"], ["r", "vr", "tr"]]) {
+        HEAD[v] += ((HEAD[tg] - HEAD[a]) * w0 * w0 - 2 * w0 * HEAD[v]) * Math.min(dt, 0.05); HEAD[a] += HEAD[v] * Math.min(dt, 0.05);
+      }
+      HEAD.q.setFromEuler(_e.set(HEAD.p, HEAD.y, HEAD.r, "YXZ"));
+      if (typeof VelocityLighting !== "undefined") VelocityLighting.head = { q: HEAD.q, t: performance.now() };
     }
 
     const inView = (h) => h.root.position.y > -0.42 && h.root.position.z < 0.1;
@@ -6046,16 +6165,17 @@ var KarambitVM = (() => {
         dbgCam.aspect = camera.aspect; dbgCam.fov = view.fov || 30; dbgCam.updateProjectionMatrix();
         const tg = view.target ? _v1.fromArray(view.target) : _v1.copy(right.root.position).add(_v2.set(0.02, -0.03, -0.09).applyQuaternion(right.root.quaternion));
         dbgCam.position.set(tg.x + view.dist * Math.sin(view.yaw) * Math.cos(view.pitch), tg.y + view.dist * Math.sin(view.pitch), tg.z + view.dist * Math.cos(view.yaw) * Math.cos(view.pitch));
-        dbgCam.lookAt(tg); left.root.visible = left.forearm.visible = left.cuff.visible = !view.hideLeft;
+        dbgCam.lookAt(tg); left.root.visible = left.forearm.visible = left.cuff.visible = left.upper.visible = !view.hideLeft;
         renderer.render(scene, dbgCam); return;
       }
+      cam.quaternion.copy(HEAD.q);   // the hands belong to the body: when the head turns they move the other way on screen
       renderer.clearDepth(); renderer.autoClear = !1; renderer.render(scene, cam); renderer.autoClear = !0;
     }
     function render(renderer, P, fx, dt, camera, motion) { if (!held) update(P, fx, dt, motion, camera.aspect); draw(renderer, camera); }
     function reset(P) {
       for (const n in Wt) Wt[n] = 0;
       turnX = turnY = accF = accR = 0; clock = 0; primed = !1; tipOk = !1; tipSpeed = 0; wasGrounded = !0; wasSlide = wasDive = !1;
-      for (const h of hands) { h.fresh = !0; h.adir = null; }
+      for (const h of hands) { h.fresh = !0; h.elbow = null; h.swivel = null; }
       st.clip = CLIPS.equip; st.time = 0; st.queue = 0; st.still = 0; st.fidgetIn = 3; st.nextInspect = 0; st.rate = 1;
     }
     function inspect() {
@@ -6069,11 +6189,12 @@ var KarambitVM = (() => {
 
     /* ---------- debug hooks (only reachable from the dev build) ---------- */
     const debug = {
-      CLIPS, POSES, GRIP, SPECS, right, left, knife, cam, scene, Wt, compile, spins: { s1, r1, r2, f2, HS, HT, HF, HE, H2, s3, y1, w1, s3pumps, w1pumps },
+      CLIPS, POSES, GRIP, SPECS, right, left, knife, cam, scene, Wt, compile, spins: { s1, r1, r2, f2, HS, HT, HF, HE, H2 },
       play(name, t = 0, frozen = !0) { st.clip = CLIPS[name]; st.time = t; st.frozen = frozen; },
       freeze(v) { st.frozen = v; },
       view(v) { view = v; },
       hold(v) { held = v; },
+      compileAll() { while (compileVariant()); return Object.keys(CLIPS); },
       // dev: drive the viewmodel frame by frame (for recordings): start a clip, then step a fixed time per frame
       record(name) { reset(SIM_P); for (let i = 0; i < 90; i++) update(SIM_P, SIM_FX, 1 / 60, 1, 16 / 9); st.clip = CLIPS[name]; st.time = 0; st.rate = 1; st.frozen = !1; held = !0; },
       step(dt) { update(SIM_P, SIM_FX, dt, 1, 16 / 9); return st.clip ? st.clip.name : null; },
@@ -6199,6 +6320,7 @@ var VelocityLighting = (() => {
     });
   }
   function update(renderer, scene, camera) {
+    const h = api.head; if (h && performance.now() - h.t < 250) camera.quaternion.multiply(h.q);   // head follow from the viewmodel
     const i = info(scene); current = i;
     const on = !!preset.effects, size = preset.scale >= 1 ? 2048 : 1024, ext = preset.scale >= 1 ? 70 : 50;
     renderer.shadowMap.enabled = on; renderer.shadowMap.type = 1;
@@ -6217,7 +6339,8 @@ var VelocityLighting = (() => {
     i.sun.position.copy(i.sun.target.position).addScaledVector(d, 450);
     i.sun.target.updateMatrixWorld();
   }
-  return { update, setQuality(q) { preset = q; }, get state() { return current; }, set world(v) { worldOn = v; } };
+  const api = { update, head: null, setQuality(q) { preset = q; }, get state() { return current; }, set world(v) { worldOn = v; } };
+  return api;
 })();
 
 var Ht=n=>document.getElementById(n),An=Ht("arena"),jd=Ht("menu"),vh=Ht("pause"),Qd=Ht("hud"),$s={foundry:lc,...kn},Dt=nh(lc.x,lc.startZ),Kr=new Set,un={jump:!1,dive:!1,crouchPressed:!1,cancel:!1},Kd=[...document.querySelectorAll(".course")],W_={ready:"PR\xCAT",run:"COURSE",walk:"MARCHE",sprint:"SPRINT",tactical:"SPRINT TACTIQUE",crouch:"ACCROUPI",slide:"GLISSADE",air:"EN L\u2019AIR",dive:"PLONGEON",recover:"R\xC9CEPTION",surf:"SURF"},_e="menu",Se="foundry",he=Hr.yard,Ec=0,jr=0,Pe,eo=0,vc=0,es=0,Zs=0,Tc=0,ts=!1,ns=null,Js=1,nn,yc=0,Mc=0,Xs=1.61,Sc=65,Qr=Dt.x,to=Dt.z,bc=0,en=sh(Dt),Ys,gh=-1/0,wc=!1,fh=1/120,X_=new Set(["KeyW","KeyZ","KeyS","KeyA","KeyQ","KeyD","ShiftLeft","ShiftRight","AltLeft","AltRight","KeyE","ControlLeft","ControlRight","KeyC","Space","KeyR","KeyV","KeyF","ArrowLeft","ArrowRight","ArrowUp","ArrowDown"]);function no(n){try{return localStorage.getItem(`velocity:${n}`)}catch{return null}}function Ac(n,t){try{localStorage.setItem(`velocity:${n}`,t)}catch{}}var ph=Number(no("look"));ph>=.35&&ph<=2.2&&(Js=ph);Ht("sensitivity").value=Js;var mh=no("bodyMotion"),wn=matchMedia("(prefers-reduced-motion: reduce)").matches?0:1;mh!==null&&Number.isFinite(Number(mh))&&(wn=Ae.clamp(Number(mh),0,1.5));function tf(){Ht("motion").value=Math.round(wn*100),Ht("motion-value").value=Ht("motion").value+" %"}tf();function yh(n){let t=Math.floor(n*100);return[Math.floor(t/6e3),Math.floor(t/100)%60,t%100].map(e=>String(e).padStart(2,"0")).join(":").replace(/:(\d\d)$/,".$1")}function ef(){let n=Number(no(Se));Ht("best").textContent=n>0?yh(n):"\u2014"}function Mh(){Kr.clear(),un.jump=un.dive=un.crouchPressed=un.cancel=!1,wc=!1,gh=-1/0,rh(nn,0),oh(nn,0),ns=null}function nf(){let n=$s[Se];Object.assign(Dt,nh(n.x,n.startZ??yd)),Se==="foundry"&&((Pe.cx!==he.cx||Pe.cz!==he.cz)&&Pe.setOrigin(he.cx,he.cz),Object.assign(Dt,{x:he.x,y:he.y,z:he.z,yaw:he.yaw}),Dt.pitch=he.pitch??-.12),q_(),Tc=5.5,Mh(),eo=0,vc=0}function Sh(){es=0,Zs=0,Ec=0,jr=0,nf(),ef(),sf()}function q_(){Xs=1.61,Sc=65,en=sh(Dt),Ys.reset(Dt),Qr=Dt.x,to=Dt.z,bc=Dt.y}function sf(){let n=Math.hypot(Dt.vx,Dt.vz),t=Se==="foundry";Ht("timer").hidden=t,Ht("travel").hidden=!t,Ht("record").hidden=t,Ht("altitude").hidden=!t,t&&(Ht("altitude").textContent="ALT. "+Math.round(Dt.y)+" m",Ht("travel").textContent=jr<1e3?Math.floor(jr)+" m":(jr/1e3).toFixed(2)+" km",Ht("track-name").textContent=Gr[Pe.current.district].name),Ht("speed").textContent=n.toFixed(1),Ht("speed-bar").style.width=`${Math.min(100,n/(t?Zt.roamCap:Zt.airCap)*100)}%`,Ht("peak").textContent=`MAX ${Ec.toFixed(1)} m/s`,Ht("state").textContent=eo>1&&Dt.state==="air"?`BHOP \xD7${eo}`:W_[Dt.state],Ht("timer").textContent=yh(Zs);let e=t&&Dt.grounded&&[Pe.current.pad,Pe.current.routes.lift].find(i=>Math.abs(Dt.y-i.top)<.12&&Dt.x>=i.x0&&Dt.x<=i.x1&&Dt.z>=i.z0&&Dt.z<=i.z1);Ht("hint").hidden=!e&&Tc<=0,e?Ht("hint").textContent="Espace \xB7 Ascension \xE0 "+e.summit+" m":Tc>0&&(Ht("hint").textContent=t?he.hint+" \xB7 F pour inspecter":$s[Se].hint)}function xh(n){if(!nn||nn.state!=="running")return;let t=nn.createOscillator(),e=nn.createGain(),i=nn.currentTime;t.type="sine",t.frequency.setValueAtTime(n,i),e.gain.setValueAtTime(.045,i),e.gain.exponentialRampToValueAtTime(.001,i+.19),t.connect(e).connect(nn.destination),t.start(i),t.stop(i+.19)}function Y_(){if(Ht("look-fallback").hidden=document.pointerLockElement===An,!(!An.requestPointerLock||document.pointerLockElement===An))try{An.requestPointerLock()?.catch(()=>{Ht("look-fallback").hidden=!1})}catch{Ht("look-fallback").hidden=!1}}function _c(n){n&&Sh(),!nn&&window.AudioContext&&(nn=new AudioContext),nn?.resume().catch(()=>{}),_e="play",yc=0,Mc=0,Ht("track-name").textContent=$s[Se].name,jd.hidden=!0,vh.hidden=!0,Qd.hidden=!1,document.activeElement?.blur(),Y_()}function qs(n=""){_e==="play"&&(_e=n?"finished":"pause",Mh(),document.pointerLockElement===An&&document.exitPointerLock(),Ht("pause-title").textContent=n?"ARRIV\xC9E":"EN PAUSE",Ht("pause-course").textContent=$s[Se].name,Ht("result").textContent=n,Ht("resume").querySelector("span").textContent=n?"REJOUER":"REPRENDRE",Ht("restart").hidden=!!n,vh.hidden=!1,Ht("resume").focus({preventScroll:!0}))}function Z_(){(Pe.cx!==he.cx||Pe.cz!==he.cz)&&Pe.setOrigin(he.cx,he.cz),_e="menu",Mh(),vh.hidden=!0,Qd.hidden=!0,jd.hidden=!1,Ht("play").focus({preventScroll:!0})}function J_(){let n=Number(no(Se)),t=!n||Zs<n;t&&Ac(Se,Zs),ef(),xh(840),qs(`${yh(Zs)}${t?" \xB7 Nouveau record":""}`)}function _h(n,t){Dt.yaw-=n*.00215*Js,Dt.pitch=Ae.clamp(Dt.pitch-t*.00205*Js,-1.43,1.43)}function $e(...n){return n.some(t=>Kr.has(t))}function $_(n,t){let e=Dt.x,i=Dt.z,s=Se==="foundry",r=$s[Se];if(_h((Number($e("ArrowRight"))-Number($e("ArrowLeft")))*t*865,(Number($e("ArrowDown"))-Number($e("ArrowUp")))*t*760),wd(Dt,{...un,freeRoam:s,side:Number($e("KeyD"))-Number($e("KeyA","KeyQ")),forward:Number($e("KeyW","KeyZ"))-Number($e("KeyS")),sprint:$e("ShiftLeft","ShiftRight"),tactical:wc||$e("KeyE","AltLeft","AltRight"),walk:$e("ControlLeft","ControlRight"),jumpHeld:$e("Space"),crouch:$e("KeyC")},n,t),s){jr+=Math.hypot(Dt.x-e,Dt.z-i);let o=Pe.recenter(Dt);o&&(en.x-=o.x,en.z-=o.z,Qr-=o.x,to-=o.z)}if(Dt.jumped&&Dt.vy>40&&s&&xh(594),Dt.jumped&&eo++,vc=Dt.grounded?vc+t:0,(vc>.15||Dt.diving)&&(eo=0),Ec=Math.max(Ec,Math.hypot(Dt.vx,Dt.vz)),Rd(en,Dt,t),(en.landing||en.footfall)&&Ld(nn,en.landing||en.footfall,en.landing>0),un.jump=un.dive=un.crouchPressed=un.cancel=!1,Tc-=t,s){Dt.y<-10&&nf();return}if(es>0&&(Zs+=t),Dt.y<-6){Sh();return}i>=Zi[es]&&Dt.z<Zi[es]&&Math.abs(Dt.x-r.x)<=5.2&&(es++,es===Zi.length?J_():xh(400+es*105))}function K_(){let n=Ht("explore-start");function t(){Ht("course-hint").textContent=Se==="foundry"?he.hint:$s[Se].hint}for(let[s,r]of Object.entries(Hr))n.add(new Option(r.label,s));function e(){he=Hr[n.value],t(),(Pe.cx!==he.cx||Pe.cz!==he.cz)&&Pe.setOrigin(he.cx,he.cz)}let i=new URLSearchParams(location.search).get("depart");Object.hasOwn(Hr,i)&&(n.value=i),e(),n.addEventListener("change",e),Ht("play").addEventListener("click",()=>_c(!0)),Ht("resume").addEventListener("click",()=>_c(_e==="finished")),Ht("restart").addEventListener("click",()=>_c(!0)),Ht("back").addEventListener("click",Z_),Ht("pause-button").addEventListener("click",()=>qs()),Ht("help-toggle").addEventListener("click",s=>{let r=Ht("help");r.hidden=!r.hidden,s.currentTarget.setAttribute("aria-expanded",String(!r.hidden))}),Ht("sensitivity").addEventListener("input",s=>{Js=Number(s.target.value),Ac("look",Js)}),Ht("motion").addEventListener("input",s=>{wn=Number(s.target.value)/100,Ac("bodyMotion",wn),tf()});for(let s of Kd)s.addEventListener("click",()=>{Se=s.dataset.course,Ht("start-setting").hidden=Se!=="foundry",t();for(let r of Kd)r.setAttribute("aria-pressed",String(r===s))});document.addEventListener("keydown",s=>{if(_e!=="play"){s.code==="Enter"&&s.target===document.body&&(s.preventDefault(),_c(_e!=="pause"));return}if(s.code==="Escape"){s.preventDefault(),qs();return}X_.has(s.code)&&(s.preventDefault(),!Kr.has(s.code)&&!s.repeat&&(s.code==="Space"&&(un.jump=!0),s.code==="KeyV"&&(un.dive=!0),s.code==="KeyF"&&Ys.inspect(),s.code==="KeyC"&&(un.crouchPressed=!0),(s.code==="ShiftLeft"||s.code==="ShiftRight")&&!$e("ShiftLeft","ShiftRight")&&(wc=s.timeStamp-gh<=280,gh=s.timeStamp),["ShiftLeft","ShiftRight","KeyE","AltLeft","AltRight"].includes(s.code)&&(un.cancel=!0),s.code==="KeyR"&&Sh()),Kr.add(s.code))}),document.addEventListener("keyup",s=>{Kr.delete(s.code),$e("ShiftLeft","ShiftRight")||(wc=!1)}),document.addEventListener("pointerlockchange",()=>{let s=ts;ts=document.pointerLockElement===An,Ht("look-fallback").hidden=ts,s&&!ts&&_e==="play"&&qs()}),document.addEventListener("pointerlockerror",()=>{Ht("look-fallback").hidden=!1}),document.addEventListener("mousemove",s=>{_e==="play"&&ts&&_h(s.movementX,s.movementY)}),An.addEventListener("pointerdown",s=>{_e==="play"&&!ts&&(ns={x:s.clientX,y:s.clientY},An.setPointerCapture(s.pointerId))}),An.addEventListener("pointermove",s=>{!ns||_e!=="play"||ts||(_h(s.clientX-ns.x,s.clientY-ns.y),ns={x:s.clientX,y:s.clientY})});for(let s of["pointerup","pointercancel","lostpointercapture"])An.addEventListener(s,()=>{ns=null});window.addEventListener("blur",()=>{_e==="play"&&qs()}),document.addEventListener("visibilitychange",()=>{document.hidden&&_e==="play"&&qs()})}async function j_(){let n={high:{label:"\xC9lev\xE9e",scale:1,maxDpr:1.5,far:850,fogNear:235,fogFar:535,effects:!0},medium:{label:"\xC9quilibr\xE9e",scale:.85,maxDpr:1.25,far:560,fogNear:195,fogFar:435,effects:!0},low:{label:"Performance",scale:.65,maxDpr:1,far:340,fogNear:145,fogFar:310,effects:!1}},t=no("quality"),e=Object.hasOwn(n,t)?t:"high",i=!0,s=new sc({canvas:An,antialias:!0,powerPreference:"high-performance"}),r=new Ue(65,1,.045,n[e].far),o=[Ht("menu-quality"),Ht("pause-quality")];for(let f of o){for(let[g,_]of Object.entries(n))f.add(new Option(_.label,g));f.value=e,f.addEventListener("change",()=>{e=f.value,Ac("quality",e);for(let g of o)g.value=e;l()})}s.toneMapping=Lr,s.toneMappingExposure=1.05;let a=new ui;function c(){let{scale:f,maxDpr:g}=n[e];s.setDrawingBufferSize(innerWidth,innerHeight,f*Math.min(devicePixelRatio||1,g)),r.aspect=innerWidth/innerHeight,r.updateProjectionMatrix(),i=!0}function l(){let f=n[e];document.documentElement.dataset.quality=e,r.far=f.far,Pe?.setQuality(f),Ys?.setQuality(f),c()}l(),await document.fonts.load('900 118px "Barlow Condensed"');let h=Md(a),d=new ui;Pe=Ad(d),Pe.setQuality(n[e]),Ys=KarambitVM(),Ys.setQuality(n[e]),K_(),Ht("play").disabled=!1,window.addEventListener("resize",c);function u(f){if((_e==="pause"||_e==="finished")&&!i){requestAnimationFrame(u);return}let g=yc?(f-yc)/1e3:0,_=Math.min(g,.075);if(yc=f,_e==="menu"){let m=Math.sin(f*23e-5)*wn;if(Se==="foundry"){let p=-Math.sin(he.yaw),v=-Math.cos(he.yaw);r.position.set(he.x-p*47-v*64+m*1.2,he.y+49,he.z-v*47+p*64),r.lookAt(he.x+p*82,he.y-9,he.z+v*82)}else r.position.set(24+m*2.4,15.2,23+m*1.2),r.lookAt(-3.8,-.6,-26.5);r.fov=63,r.updateProjectionMatrix()}else if(_e==="play"){for(Mc+=_;_e==="play"&&Mc>=fh;)$_(Se==="foundry"?Pe.world:h,fh),Mc-=fh;let m=Se==="foundry"?Pe.world:h,p=Math.hypot(Dt.vx,Dt.vz),v=1-Math.exp(-16*_),M=1-Math.exp(-85*_),S=Dt.diving||Dt.recovery>0?.55:Dt.low?.75:1.61;if(Xs+=(S-Xs)*v,_e==="play"&&rh(nn,Dt.slide||Dt.state==="surf"||Dt.recovery>0?Math.min(1,p/Zt.slideMax):0),_e==="play"){let b=Se==="foundry"?Math.hypot(p,Dt.vy):0;oh(nn,Ae.clamp((b-22)/135,0,1))}Xs=ih(Dt,m,Xs),Qr+=(Dt.x-Qr)*M,to+=(Dt.z-to)*M,bc+=(Dt.y-bc)*(1-Math.exp(-35*_));let A=6.3*Ae.clamp((p-Zt.run)/(Zt.tactical-Zt.run),0,1),w=Se==="foundry"?7*Math.min(1,p/160):0;Sc+=(65+(A+w)*wn-Sc)*(1-Math.exp(-9*_));let C=en.side*wn,x=bc-Dt.y+Xs+en.height*wn;r.position.set(Qr+Math.cos(Dt.yaw)*C,Dt.y+ih(Dt,m,x),to-Math.sin(Dt.yaw)*C),r.rotation.set(Dt.pitch+en.pitch*wn,Dt.yaw,en.roll*wn,"YXZ"),r.fov=Sc,r.updateProjectionMatrix(),sf()}Se==="foundry"&&(_e==="play"||_e==="menu")&&Pe.animate(_),VelocityLighting.update(s,Se==="foundry"?d:a,r),s.render(Se==="foundry"?d:a,r),_e!=="menu"&&Ys.render(s,Dt,en,_e==="play"?Math.min(g,.25):0,r,wn),i=!1,requestAnimationFrame(u)}requestAnimationFrame(u)}j_().catch(n=>{console.error(n),Ht("error").textContent="Cette partie n\xE9cessite WebGL 2. Activez l\u2019acc\xE9l\xE9ration graphique dans un navigateur compatible.",Ht("error").hidden=!1,Ht("play").disabled=!0});})();
